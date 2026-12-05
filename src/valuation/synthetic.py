@@ -24,7 +24,7 @@ from valuation.conventions import (
     year_fraction,
 )
 from valuation.curve import NSSParameters, YieldCurve, evaluate_nss, fit_nss
-from valuation.pricing import clean_price_from_yield
+from valuation.pricing import _future_flows_and_times, clean_price_from_yield
 
 RATINGS: tuple[str, ...] = ("AAA", "AA", "A", "BBB", "BB", "B")
 RATING_TO_IDX: dict[str, int] = {r: i for i, r in enumerate(RATINGS)}
@@ -328,8 +328,20 @@ def simulate_market(config: SimulatorConfig | None = None) -> MarketDataset:
 
             latent_ytm = max(rf_yield + latent_spread / 1e4, -0.015)
             flows = flows_cache[b_idx]
-            obs_price = clean_price_from_yield(bond, obs_ytm, settle_d, flows)
-            latent_price = clean_price_from_yield(bond, latent_ytm, settle_d, flows)
+            amounts, times_years, acc = _future_flows_and_times(bond, settle_d, flows)
+            m_freq = float(int(bond.frequency))
+            if amounts.size == 0:
+                obs_price = bond.face_value
+                latent_price = bond.face_value
+            else:
+                obs_dirty = float(
+                    np.dot(amounts, np.power(1.0 + obs_ytm / m_freq, -times_years * m_freq))
+                )
+                lat_dirty = float(
+                    np.dot(amounts, np.power(1.0 + latent_ytm / m_freq, -times_years * m_freq))
+                )
+                obs_price = obs_dirty - acc
+                latent_price = lat_dirty - acc
 
             trade_counter += 1
             tid = f"TRD{trade_counter:08d}"

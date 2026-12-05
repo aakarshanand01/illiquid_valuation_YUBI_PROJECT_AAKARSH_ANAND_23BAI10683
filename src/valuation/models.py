@@ -13,14 +13,15 @@ from valuation.comps import CompsBaseline
 from valuation.features import FEATURE_COLUMNS
 
 
-def _make_lgb_quantile(quantile: float, seed: int, n_estimators: int = 220) -> lgb.LGBMRegressor:
+def _make_lgb_quantile(quantile: float, seed: int, n_estimators: int = 130) -> lgb.LGBMRegressor:
     """Create a strictly deterministic LightGBM quantile regressor."""
     return lgb.LGBMRegressor(
         objective="quantile",
         alpha=float(quantile),
         n_estimators=n_estimators,
-        learning_rate=0.05,
+        learning_rate=0.06,
         num_leaves=31,
+        max_bin=127,
         min_child_samples=35,
         subsample=0.85,
         subsample_freq=1,
@@ -50,7 +51,7 @@ class QuantileSpreadModel:
 
     alpha: float = 0.10
     seed: int = 42
-    n_estimators: int = 220
+    n_estimators: int = 130
     blend_weight_lgb: float = 1.0
     comps: CompsBaseline = field(default_factory=CompsBaseline)
     model_lo: lgb.LGBMRegressor | None = None
@@ -82,7 +83,7 @@ class QuantileSpreadModel:
         q_lo = self.alpha / 2.0
         q_hi = 1.0 - self.alpha / 2.0
 
-        m_med_val = _make_lgb_quantile(0.5, self.seed + 1, self.n_estimators)
+        m_med_val = _make_lgb_quantile(0.5, self.seed + 1, max(60, self.n_estimators // 2))
         m_med_val.fit(x_tr, y_tr)
         lgb_val = np.asarray(m_med_val.predict(x_val), dtype=np.float64)
 
@@ -118,7 +119,7 @@ class QuantileSpreadModel:
                 self.extra_quantile_models[q] = self.model_hi
             else:
                 self.extra_quantile_models[q] = _make_lgb_quantile(
-                    q, self.seed + 100 + idx, max(120, self.n_estimators // 2)
+                    q, self.seed + 100 + idx, max(45, self.n_estimators // 3)
                 ).fit(x_df, targets)
         return self
 

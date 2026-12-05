@@ -153,16 +153,14 @@ def yield_to_maturity(
     `price` well within `1e-9`.
     """
     flows = cash_flows if cash_flows is not None else generate_cash_flows(bond)
-    _validate_settlement(bond, settlement)
+    amounts, times_years, acc = _future_flows_and_times(bond, settlement, flows)
     if settlement == bond.maturity_date:
         return bond.coupon_rate
 
-    acc = accrued_interest(bond, settlement, flows) if is_clean else 0.0
-    target_dirty = float(price + acc)
+    target_dirty = float(price + (acc if is_clean else 0.0))
     if target_dirty <= 0.0:
         raise PricingConvergenceError(f"Target dirty price must be positive, got {target_dirty}")
 
-    amounts, times_years, _ = _future_flows_and_times(bond, settlement, flows)
     m = float(int(bond.frequency))
 
     def objective(y: float) -> float:
@@ -170,8 +168,9 @@ def yield_to_maturity(
         dfs = np.power(base, -times_years * m)
         return float(np.dot(amounts, dfs) - target_dirty)
 
-    lo = max(-m * 0.9, -0.15)
-    hi = 0.40
+    c_ref = max(-m + 0.05, min(0.5, bond.coupon_rate))
+    lo = max(-m * 0.9, c_ref - 0.10)
+    hi = min(1.0, c_ref + 0.15)
     while objective(lo) < 0.0:
         lo = max(-m + 1e-9, lo - 0.30 if lo > -m * 0.5 else -m + 0.1 * (lo + m))
         if lo <= -m + 1e-10:

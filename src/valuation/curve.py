@@ -9,6 +9,7 @@ NSS instantaneous/spot yield formula at maturity `t > 0`:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,7 +72,15 @@ class YieldCurve:
     def rate(self, tenor_years: float) -> float:
         """Evaluate scalar benchmark yield (decimal, e.g. 0.045) at `tenor_years`."""
         t = max(float(tenor_years), 1e-6)
-        return float(evaluate_nss(t, self.params)[0])
+        p = self.params
+        x1 = t / p.tau1
+        x2 = t / p.tau2
+        e1 = math.exp(-x1)
+        e2 = math.exp(-x2)
+        l1 = 1.0 - 0.5 * x1 if x1 < 1e-6 else (1.0 - e1) / x1
+        l2 = l1 - e1
+        l3 = 0.5 * x2 if x2 < 1e-6 else ((1.0 - e2) / x2) - e2
+        return float(p.beta0 + p.beta1 * l1 + p.beta2 * l2 + p.beta3 * l3)
 
     def rates(self, tenors: NDArray[np.float64]) -> NDArray[np.float64]:
         """Vectorized benchmark yield evaluation for an array of tenors (years)."""
@@ -153,10 +162,10 @@ def fit_nss(
         x0=tau0,
         bounds=(lower, upper),
         method="trf",
-        ftol=1e-11,
-        xtol=1e-11,
-        gtol=1e-11,
-        max_nfev=30 if initial_params is not None else 120,
+        ftol=1e-8 if initial_params is not None else 1e-11,
+        xtol=1e-8 if initial_params is not None else 1e-11,
+        gtol=1e-8 if initial_params is not None else 1e-11,
+        max_nfev=12 if initial_params is not None else 120,
     )
     if not sol.success and sol.cost > 1.0:
         raise PricingConvergenceError(f"NSS curve fit failed: {sol.message}")

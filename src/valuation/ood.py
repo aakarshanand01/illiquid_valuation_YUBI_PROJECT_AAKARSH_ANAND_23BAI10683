@@ -79,8 +79,15 @@ class OODDetector:
         self.inv_cov_ = np.linalg.inv(cov)
 
         k = min(self.k_neighbors, len(z))
-        self.nn_model_ = NearestNeighbors(n_neighbors=k, metric="euclidean").fit(z)
-        dists, _ = self.nn_model_.kneighbors(z)
+        if len(z) > 4000:
+            sub_idx = np.linspace(0, len(z) - 1, 4000, dtype=int)
+            z_ref = z[sub_idx]
+        else:
+            z_ref = z
+        self.nn_model_ = NearestNeighbors(
+            n_neighbors=min(k, len(z_ref)), metric="euclidean", algorithm="kd_tree"
+        ).fit(z_ref)
+        dists, _ = self.nn_model_.kneighbors(z_ref)
         knn_scores = np.mean(dists, axis=1)
         mahal_scores = self._mahalanobis(z)
 

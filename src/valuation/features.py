@@ -16,7 +16,7 @@ import pandas as pd
 from numpy.typing import NDArray
 
 from valuation.bond import Bond, CashFlow, generate_cash_flows
-from valuation.conventions import DayCount, settlement_date, year_fraction
+from valuation.conventions import settlement_date
 from valuation.curve import YieldCurve
 from valuation.pricing import yield_to_maturity
 from valuation.synthetic import (
@@ -64,13 +64,25 @@ class ObservedTradeRecord:
     spread_bps: float
 
 
-@dataclass
+@dataclass(frozen=True)
 class _PeerPoint:
-    trade_date: date
+    ord_day: int
     ttm_years: float
     log_amt: float
     spread_bps: float
-    volume: float
+
+
+@dataclass(frozen=True)
+class _PeerSnapshot:
+    """Vectorized daily snapshot of an inlier-filtered peer bucket."""
+
+    as_of_ord: int
+    ttms: NDArray[np.float64]
+    log_amts: NDArray[np.float64]
+    spreads: NDArray[np.float64]
+    base_weights: NDArray[np.float64]
+    std_bps: float
+    raw_count: float
 
 
 @dataclass
@@ -100,7 +112,6 @@ def enrich_trades_with_spreads(
     def _get_curve(d: date) -> YieldCurve:
         if d in curves:
             return curves[d]
-        # Fallback to latest curve strictly <= d
         idx = int(np.searchsorted(sorted_curves_dates, d, side="right")) - 1
         idx = max(0, idx)
         return curves[sorted_curves_dates[idx]]
@@ -116,7 +127,7 @@ def enrich_trades_with_spreads(
         ytm = yield_to_maturity(
             bond, tr.clean_price, tr.settlement_date, is_clean=True, cash_flows=flows
         )
-        ttm = year_fraction(tr.settlement_date, bond.maturity_date, DayCount.ACT_365F)
+        ttm = float((bond.maturity_date - tr.settlement_date).days) / 365.0
         curve = _get_curve(tr.trade_date)
         rf = curve.rate(ttm)
         spread_bps = (ytm - rf) * 1e4
@@ -133,6 +144,57 @@ def enrich_trades_with_spreads(
     return records
 
 
+def _build_snapshot(peers: deque[_PeerPoint], as_of_ord: int, lookback_days: int) -> _PeerSnapshot:
+    while peers and (as_of_ord - peers[0].ord_day) > lookback_days:
+        peers.popleft()
+    n = len(peers)
+    if n == 0:
+        empty = np.array([], dtype=np.float64)
+        return _PeerSnapshot(as_of_ord, empty, empty, empty, empty, float("nan"), 0.0)
+
+    rows = [(p.ord_day, p.ttm_years, p.log_amt, p.spread_bps) for p in peers]
+    mat = np.asarray(rows, dtype=np.float64)
+    days_arr = mat[:, 0]
+    ttms = mat[:, 1]
+    log_amts = mat[:, 2]
+    spreads = mat[:, 3]
+
+    ages = np.maximum(1.0, float(as_of_ord) - days_arr)
+    base_w = np.exp(-ages / 14.0) * (0.5 + 0.5 * np.tanh(log_amts / 6.0))
+
+    if n >= 5:
+        med = float(np.median(spreads))
+        mad = float(np.median(np.abs(spreads - med))) * 1.4826
+        scale = max(mad, 15.0)
+        inliers = np.abs(spreads - med) <= 4.0 * scale
+        if np.any(inliers):
+            ttms = ttms[inliers]
+            log_amts = log_amts[inliers]
+            spreads = spreads[inliers]
+            base_w = base_w[inliers]
+
+    std_bps = float(np.std(spreads)) if spreads.size > 1 else 25.0
+    return _PeerSnapshot(as_of_ord, ttms, log_amts, spreads, base_w, std_bps, float(n))
+
+
+def _eval_snapshot(
+    snap: _PeerSnapshot,
+    ttm_years: float,
+    log_amt: float,
+) -> tuple[float, float, float]:
+    if snap.raw_count == 0.0:
+        return float("nan"), float("nan"), 0.0
+    dt_ttm = (snap.ttms - ttm_years) / 3.0
+    dt_amt = (snap.log_amts - log_amt) / 1.2
+    weights = snap.base_weights * np.exp(-0.5 * (dt_ttm * dt_ttm + dt_amt * dt_amt))
+    w_sum = float(np.sum(weights))
+    if w_sum <= 1e-12:
+        mean_s = float(np.median(snap.spreads))
+    else:
+        mean_s = float(np.dot(weights, snap.spreads) / w_sum)
+    return mean_s, snap.std_bps, snap.raw_count
+
+
 class PointInTimeFeatureStore:
     """Streaming, strictly causal feature store indexed chronologically by trade history."""
 
@@ -142,20 +204,31 @@ class PointInTimeFeatureStore:
         self._issuer_hist: dict[str, _IssuerHistory] = {}
         self._rs_peers: dict[tuple[str, str], deque[_PeerPoint]] = defaultdict(deque)
         self._r_peers: dict[str, deque[_PeerPoint]] = defaultdict(deque)
-        self._mkt_recent: deque[tuple[date, float, str]] = deque()
+        self._mkt_recent: deque[tuple[int, float]] = deque()
         self._latest_date_ingested: date | None = None
+        # Per-day snapshot caches (invalidated automatically upon ingest_record)
+        self._rs_cache: dict[tuple[str, str], _PeerSnapshot] = {}
+        self._r_cache: dict[str, _PeerSnapshot] = {}
+        self._mkt_cache: tuple[int, float] | None = None
+
+    def _invalidate_caches(self) -> None:
+        self._rs_cache.clear()
+        self._r_cache.clear()
+        self._mkt_cache = None
 
     def _prune(self, as_of: date) -> None:
         """Evict peer points older than `lookback_days` relative to `as_of`."""
-        cutoff_days = self.lookback_days
+        as_of_ord = as_of.toordinal()
+        cutoff = self.lookback_days
         for dq in self._rs_peers.values():
-            while dq and (as_of - dq[0].trade_date).days > cutoff_days:
+            while dq and (as_of_ord - dq[0].ord_day) > cutoff:
                 dq.popleft()
         for dq in self._r_peers.values():
-            while dq and (as_of - dq[0].trade_date).days > cutoff_days:
+            while dq and (as_of_ord - dq[0].ord_day) > cutoff:
                 dq.popleft()
-        while self._mkt_recent and (as_of - self._mkt_recent[0][0]).days > 7:
+        while self._mkt_recent and (as_of_ord - self._mkt_recent[0][0]) > 7:
             self._mkt_recent.popleft()
+        self._invalidate_caches()
 
     def ingest_record(self, rec: ObservedTradeRecord) -> None:
         """Update internal causal state with a trade executed prior to future queries."""
@@ -165,9 +238,9 @@ class PointInTimeFeatureStore:
                 f"Records must be ingested chronologically; got {td} < {self._latest_date_ingested}"
             )
         self._latest_date_ingested = td
+        self._invalidate_caches()
         bond = rec.bond
 
-        # Bond history
         bh = self._bond_hist.get(bond.isin)
         if bh is None:
             dq_dates: deque[date] = deque([td])
@@ -185,7 +258,6 @@ class PointInTimeFeatureStore:
             while bh.recent_dates and (td - bh.recent_dates[0]).days > 30:
                 bh.recent_dates.popleft()
 
-        # Issuer residual over rating base spread
         r_idx = RATING_TO_IDX.get(bond.rating, 3)
         base_r = RATING_BASE_SPREAD_BPS[r_idx]
         resid = float(np.clip(rec.spread_bps - base_r, -300.0, 500.0))
@@ -196,84 +268,66 @@ class PointInTimeFeatureStore:
             ih.ewma_residual_bps = 0.35 * resid + 0.65 * ih.ewma_residual_bps
             ih.count += 1
 
-        # Peer buckets
+        ord_d = td.toordinal()
         pt = _PeerPoint(
-            trade_date=td,
+            ord_day=ord_d,
             ttm_years=rec.ttm_years,
             log_amt=float(np.log1p(bond.amount_outstanding / 1e6)),
             spread_bps=rec.spread_bps,
-            volume=rec.trade.volume,
         )
         self._rs_peers[(bond.rating, bond.sector)].append(pt)
         self._r_peers[bond.rating].append(pt)
-        self._mkt_recent.append((td, rec.spread_bps - base_r, bond.rating))
+        self._mkt_recent.append((ord_d, rec.spread_bps - base_r))
 
-    def _kernel_peer_stats(
-        self,
-        peers: deque[_PeerPoint],
-        as_of: date,
-        ttm_years: float,
-        log_amt: float,
-    ) -> tuple[float, float, float]:
-        """Compute size- & maturity-kernel weighted spread, std, and count."""
-        while peers and (as_of - peers[0].trade_date).days > self.lookback_days:
-            peers.popleft()
-        if not peers:
-            return float("nan"), float("nan"), 0.0
+    def _get_rs_snapshot(self, rating: str, sector: str, as_of_ord: int) -> _PeerSnapshot:
+        key = (rating, sector)
+        snap = self._rs_cache.get(key)
+        if snap is not None and snap.as_of_ord == as_of_ord:
+            return snap
+        snap = _build_snapshot(self._rs_peers[key], as_of_ord, self.lookback_days)
+        self._rs_cache[key] = snap
+        return snap
 
-        n = len(peers)
-        spreads = np.empty(n, dtype=np.float64)
-        weights = np.empty(n, dtype=np.float64)
-        for i, p in enumerate(peers):
-            age_d = max(1, (as_of - p.trade_date).days)
-            dt_ttm = (p.ttm_years - ttm_years) / 3.0
-            dt_amt = (p.log_amt - log_amt) / 1.2
-            w = np.exp(-0.5 * (dt_ttm * dt_ttm + dt_amt * dt_amt) - age_d / 14.0) * (
-                0.5 + 0.5 * np.tanh(p.log_amt / 6.0)
-            )
-            spreads[i] = p.spread_bps
-            weights[i] = w
+    def _get_r_snapshot(self, rating: str, as_of_ord: int) -> _PeerSnapshot:
+        snap = self._r_cache.get(rating)
+        if snap is not None and snap.as_of_ord == as_of_ord:
+            return snap
+        snap = _build_snapshot(self._r_peers[rating], as_of_ord, self.lookback_days)
+        self._r_cache[rating] = snap
+        return snap
 
-        # Robustly winsorize extreme 1% bad prints among peers when >= 5 peers exist
-        if n >= 5:
-            med = float(np.median(spreads))
-            mad = float(np.median(np.abs(spreads - med))) * 1.4826
-            scale = max(mad, 15.0)
-            inliers = np.abs(spreads - med) <= 4.0 * scale
-            if np.any(inliers):
-                spreads = spreads[inliers]
-                weights = weights[inliers]
-
-        w_sum = float(np.sum(weights))
-        if w_sum <= 1e-12:
-            mean_s = float(np.median(spreads))
-        else:
-            mean_s = float(np.dot(weights, spreads) / w_sum)
-        std_s = float(np.std(spreads)) if spreads.size > 1 else 25.0
-        return mean_s, std_s, float(n)
-
-    def _market_factor(self, as_of: date) -> float:
-        while self._mkt_recent and (as_of - self._mkt_recent[0][0]).days > 7:
+    def _market_factor(self, as_of_ord: int) -> float:
+        if self._mkt_cache is not None and self._mkt_cache[0] == as_of_ord:
+            return self._mkt_cache[1]
+        while self._mkt_recent and (as_of_ord - self._mkt_recent[0][0]) > 7:
             self._mkt_recent.popleft()
         if not self._mkt_recent:
-            return 0.0
-        vals = np.array([x[1] for x in self._mkt_recent], dtype=np.float64)
-        return float(np.median(vals))
+            val = 0.0
+        else:
+            vals = np.fromiter(
+                (x[1] for x in self._mkt_recent),
+                dtype=np.float64,
+                count=len(self._mkt_recent),
+            )
+            val = float(np.median(vals))
+        self._mkt_cache = (as_of_ord, val)
+        return val
 
-    def build_row(
+    def _build_values(
         self, bond: Bond, as_of: date, settle_date: date | None = None
-    ) -> dict[str, float]:
-        """Build causal feature dictionary for `(bond, as_of)` using strictly `< as_of` trades."""
+    ) -> tuple[float, ...]:
+        """Compute causal 19-feature tuple in `FEATURE_COLUMNS` order."""
         settle_d = (
             settle_date
             if settle_date is not None
             else settlement_date(as_of, settle_days=2, holiday_calendar=bond.calendar)
         )
+        as_of_ord = as_of.toordinal()
         r_idx = float(RATING_TO_IDX.get(bond.rating, -1))
         s_idx = float(SECTOR_TO_IDX.get(bond.sector, -1))
         sen_idx = float(SENIORITY_TO_IDX.get(bond.seniority, -1))
-        ttm = max(0.0, year_fraction(settle_d, bond.maturity_date, DayCount.ACT_365F))
-        age = max(0.0, year_fraction(bond.issue_date, as_of, DayCount.ACT_365F))
+        ttm = max(0.0, float((bond.maturity_date - settle_d).days) / 365.0)
+        age = max(0.0, float((as_of - bond.issue_date).days) / 365.0)
         log_amt = float(np.log1p(bond.amount_outstanding / 1e6))
 
         bh = self._bond_hist.get(bond.isin)
@@ -292,12 +346,11 @@ class PointInTimeFeatureStore:
             last_s = bh.last_spread_bps
             ewma_s = bh.ewma_spread_bps
 
-        rs_mean, rs_std, rs_cnt = self._kernel_peer_stats(
-            self._rs_peers[(bond.rating, bond.sector)], as_of, ttm, log_amt
-        )
-        r_mean, r_std, r_cnt = self._kernel_peer_stats(
-            self._r_peers[bond.rating], as_of, ttm, log_amt
-        )
+        rs_snap = self._get_rs_snapshot(bond.rating, bond.sector, as_of_ord)
+        r_snap = self._get_r_snapshot(bond.rating, as_of_ord)
+        rs_mean, rs_std, rs_cnt = _eval_snapshot(rs_snap, ttm, log_amt)
+        r_mean, r_std, r_cnt = _eval_snapshot(r_snap, ttm, log_amt)
+
         peer_comp = rs_mean if rs_cnt >= 2.0 else r_mean
         if np.isnan(peer_comp):
             peer_comp = RATING_BASE_SPREAD_BPS[int(max(0, min(5, r_idx)))]
@@ -307,34 +360,41 @@ class PointInTimeFeatureStore:
 
         ih = self._issuer_hist.get(bond.issuer)
         issuer_resid = ih.ewma_residual_bps if ih is not None else float("nan")
-        mkt_factor = self._market_factor(as_of)
+        mkt_factor = self._market_factor(as_of_ord)
 
         eff_staleness = 60.0 if np.isnan(staleness) else min(staleness, 180.0)
         eff_r = max(0.0, r_idx)
         size_factor = float(np.exp(-0.25 * (log_amt - np.log1p(300.0))))
         bid_ask_proxy = (2.5 + 3.0 * eff_r) * size_factor * (1.0 + 0.005 * eff_staleness)
 
-        return {
-            "rating_ordinal": r_idx,
-            "sector_idx": s_idx,
-            "seniority_idx": sen_idx,
-            "ttm_years": ttm,
-            "coupon_rate": bond.coupon_rate,
-            "log_amount_outstanding": log_amt,
-            "bond_age_years": age,
-            "staleness_days": staleness,
-            "has_prior_trade": has_prior,
-            "trade_count_30d": cnt_30,
-            "last_bond_spread_bps": last_s,
-            "ewma_bond_spread_bps": ewma_s,
-            "peer_comp_spread_bps": peer_comp,
-            "peer_rating_spread_bps": r_mean,
-            "peer_spread_std_bps": peer_std,
-            "peer_count": rs_cnt,
-            "issuer_residual_bps": issuer_resid,
-            "market_spread_factor_bps": mkt_factor,
-            "bid_ask_proxy_bps": bid_ask_proxy,
-        }
+        return (
+            r_idx,
+            s_idx,
+            sen_idx,
+            ttm,
+            bond.coupon_rate,
+            log_amt,
+            age,
+            staleness,
+            has_prior,
+            cnt_30,
+            last_s,
+            ewma_s,
+            peer_comp,
+            r_mean,
+            peer_std,
+            rs_cnt,
+            issuer_resid,
+            mkt_factor,
+            bid_ask_proxy,
+        )
+
+    def build_row(
+        self, bond: Bond, as_of: date, settle_date: date | None = None
+    ) -> dict[str, float]:
+        """Build causal feature dictionary for `(bond, as_of)` using strictly `< as_of` trades."""
+        vals = self._build_values(bond, as_of, settle_date=settle_date)
+        return dict(zip(FEATURE_COLUMNS, vals, strict=True))
 
 
 def build_feature_table(
@@ -349,18 +409,20 @@ def build_feature_table(
     sorted_recs = sorted(records, key=lambda r: (r.trade.trade_date, r.trade.trade_id))
     store = PointInTimeFeatureStore(lookback_days=lookback_days)
 
-    rows: list[dict[str, float]] = []
-    targets = np.empty(len(sorted_recs), dtype=np.float64)
+    n = len(sorted_recs)
+    mat = np.empty((n, len(FEATURE_COLUMNS)), dtype=np.float64)
+    targets = np.empty(n, dtype=np.float64)
 
     idx = 0
-    n = len(sorted_recs)
     while idx < n:
         cur_date = sorted_recs[idx].trade.trade_date
         store._prune(cur_date)
         day_end = idx
         while day_end < n and sorted_recs[day_end].trade.trade_date == cur_date:
             rec = sorted_recs[day_end]
-            rows.append(store.build_row(rec.bond, cur_date, settle_date=rec.trade.settlement_date))
+            mat[day_end] = store._build_values(
+                rec.bond, cur_date, settle_date=rec.trade.settlement_date
+            )
             targets[day_end] = rec.spread_bps
             day_end += 1
 
@@ -368,5 +430,5 @@ def build_feature_table(
             store.ingest_record(sorted_recs[j])
         idx = day_end
 
-    df = pd.DataFrame(rows, columns=list(FEATURE_COLUMNS))
+    df = pd.DataFrame(mat, columns=list(FEATURE_COLUMNS))
     return df, targets, store

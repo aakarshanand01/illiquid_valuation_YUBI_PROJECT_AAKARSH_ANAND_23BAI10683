@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import tempfile
+from datetime import date
 from pathlib import Path
 
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("MPLCONFIGDIR", tempfile.gettempdir())
 import matplotlib
 
@@ -14,7 +19,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
+from valuation.pipeline import DEFAULT_SEEDS, run_full_pipeline
 from valuation.synthetic import BENCHMARK_TENORS, SimulatorConfig, simulate_market
+from valuation.valuer import Valuer
 
 
 def _save_dry_sanity_plots(seed: int, out_dir: Path) -> None:
@@ -23,7 +30,6 @@ def _save_dry_sanity_plots(seed: int, out_dir: Path) -> None:
     ds = simulate_market(SimulatorConfig(seed=seed))
     assert ds.ground_truth is not None
 
-    # Plot 1: Fitted NSS benchmark curves on first, mid, and last day
     fig, ax = plt.subplots(figsize=(7, 4), dpi=140)
     grid = np.linspace(0.25, 20.0, 120)
     for label, d in [
@@ -41,7 +47,6 @@ def _save_dry_sanity_plots(seed: int, out_dir: Path) -> None:
     fig.savefig(out_dir / "curve_fit_sanity.png")
     plt.close(fig)
 
-    # Plot 2: Observed spread distribution by rating
     gt = ds.ground_truth
     fig2, ax2 = plt.subplots(figsize=(7, 4), dpi=140)
     ratings_order = ("AAA", "AA", "A", "BBB", "BB", "B")
@@ -72,16 +77,71 @@ def main(argv: list[str] | None = None) -> int:
     run_p = sub.add_parser("run", help="Run valuation pipeline or dry simulator check")
     run_p.add_argument("--seed", type=int, default=42)
     run_p.add_argument("--dry", action="store_true", help="Run simulator sanity check only")
-    run_p.add_argument("--all", action="store_true", help="Run full multi-seed evaluation")
+    run_p.add_argument("--all", action="store_true", help="Run full 10-seed + stress evaluation")
     run_p.add_argument("--out-dir", type=Path, default=Path("artifacts"))
+    run_p.add_argument("--workers", type=int, default=None)
+
+    val_p = sub.add_parser("value", help="Value a single bond as of a date")
+    val_p.add_argument("--isin", required=True, type=str)
+    val_p.add_argument("--as-of", required=True, type=str)
+    val_p.add_argument("--alpha", type=float, default=0.10)
+    val_p.add_argument("--seed", type=int, default=42)
+
+    sub.add_parser("bench", help="Run latency, throughput, and memory benchmark")
 
     args = parser.parse_args(argv)
     if args.command == "run":
         if args.dry:
             _save_dry_sanity_plots(seed=args.seed, out_dir=args.out_dir)
             return 0
-        print("Full pipeline will be enabled in Phase 6; use --dry for Phase 2.")
+        seeds = DEFAULT_SEEDS if args.all else (int(args.seed),)
+        res = run_full_pipeline(seeds=seeds, out_dir=args.out_dir, max_workers=args.workers)
+        m = res["baselines"]["mondrian_cqr"]
+        print(
+            f"Pipeline complete ({len(seeds)} seeds): "
+            f"spread_mae={m['spread_mae']['mean']:.2f}bps, "
+            f"price_mae={m['price_mae']['mean']:.3f}, "
+            f"picp90={m['spread_picp']['mean']:.3f}, "
+            f"mpiw90={m['spread_mpiw']['mean']:.1f}bps -> {args.out_dir / 'metrics.json'}"
+        )
         return 0
+
+    if args.command == "value":
+        ds = simulate_market(SimulatorConfig(seed=args.seed))
+        if args.isin not in ds.bonds:
+            raise SystemExit(f"Unknown ISIN {args.isin!r} in simulated universe")
+        valuer = Valuer(alpha=args.alpha, seed=args.seed, n_estimators=150).fit(
+            ds.trades,
+            ds.bonds,
+            ds.curves,
+            train_end_date=ds.train_end_date,
+            cal_start_date=ds.cal_start_date,
+            cal_end_date=ds.cal_end_date,
+        )
+        val = valuer.value(ds.bonds[args.isin], date.fromisoformat(args.as_of), alpha=args.alpha)
+        print(
+            json.dumps(
+                {
+                    "isin": val.isin,
+                    "as_of": val.as_of.isoformat(),
+                    "price": round(val.price, 4),
+                    "price_lo": round(val.price_lo, 4),
+                    "price_hi": round(val.price_hi, 4),
+                    "yield_spread_bps": round(val.yield_spread_bps, 2),
+                    "confidence_flag": val.confidence_flag,
+                    "explanation": val.explanation,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "bench":
+        from scripts.bench import run_benchmark
+
+        run_benchmark()
+        return 0
+
     return 1
 
 

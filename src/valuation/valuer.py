@@ -145,6 +145,7 @@ class Valuer:
     aci_: AdaptiveConformalInference = field(init=False)
     ood_: OODDetector = field(default_factory=OODDetector)
     feature_store_: PointInTimeFeatureStore = field(init=False)
+    _causal_store_cache: dict[date, PointInTimeFeatureStore] = field(default_factory=dict)
     curves_: dict[date, YieldCurve] = field(default_factory=dict)
     records_: list[ObservedTradeRecord] = field(default_factory=list)
     flows_cache_: dict[str, tuple[CashFlow, ...]] = field(default_factory=dict)
@@ -181,6 +182,7 @@ class Valuer:
 
         df, targets, store = build_feature_table(records, lookback_days=self.lookback_days)
         self.feature_store_ = store
+        self._causal_store_cache.clear()
         rec_dates = np.array([r.trade.trade_date for r in records])
 
         if train_end_date is not None and cal_start_date is not None and cal_end_date is not None:
@@ -232,11 +234,17 @@ class Valuer:
         """Return causal store containing only trades strictly `< as_of`."""
         if not self.records_ or as_of > self.records_[-1].trade.trade_date:
             return self.feature_store_
+        cached = self._causal_store_cache.get(as_of)
+        if cached is not None:
+            return cached
         store = PointInTimeFeatureStore(lookback_days=self.lookback_days)
         for rec in self.records_:
             if rec.trade.trade_date >= as_of:
                 break
             store.ingest_record(rec)
+        if len(self._causal_store_cache) >= 32:
+            self._causal_store_cache.clear()
+        self._causal_store_cache[as_of] = store
         return store
 
     def _calibrate_spreads(
