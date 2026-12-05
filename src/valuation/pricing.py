@@ -129,11 +129,14 @@ def clean_price_from_yield(
     cash_flows: tuple[CashFlow, ...] | None = None,
 ) -> float:
     """Compute clean price (`dirty_price - accrued_interest`) from annualized `ytm`."""
-    flows = cash_flows if cash_flows is not None else generate_cash_flows(bond)
-    dirty = dirty_price_from_yield(bond, ytm, settlement, flows)
-    if settlement == bond.maturity_date:
+    m = float(int(bond.frequency))
+    if ytm <= -m:
+        raise PricingConvergenceError(f"Yield {ytm} must exceed -{m} for valid discounting")
+    amounts, times_years, acc = _future_flows_and_times(bond, settlement, cash_flows)
+    if amounts.size == 0:
         return bond.face_value
-    acc = accrued_interest(bond, settlement, flows)
+    dfs = np.power(1.0 + ytm / m, -times_years * m)
+    dirty = float(np.dot(amounts, dfs))
     return float(dirty - acc)
 
 
