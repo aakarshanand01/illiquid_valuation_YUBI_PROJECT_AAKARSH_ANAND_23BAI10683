@@ -170,10 +170,10 @@ def yield_to_maturity(
         dfs = np.power(base, -times_years * m)
         return float(np.dot(amounts, dfs) - target_dirty)
 
-    lo = -m * 0.9
-    hi = 1.0
+    lo = max(-m * 0.9, -0.15)
+    hi = 0.40
     while objective(lo) < 0.0:
-        lo = -m + 0.1 * (lo + m)
+        lo = max(-m + 1e-9, lo - 0.30 if lo > -m * 0.5 else -m + 0.1 * (lo + m))
         if lo <= -m + 1e-10:
             raise PricingConvergenceError("Unable to bracket lower YTM bound")
     while objective(hi) > 0.0:
