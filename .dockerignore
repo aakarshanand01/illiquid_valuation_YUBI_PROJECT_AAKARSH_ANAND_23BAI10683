@@ -1,0 +1,10 @@
+.venv
+.git
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+artifacts/*
+!artifacts/.gitkeep
+*.pyc
+__pycache__

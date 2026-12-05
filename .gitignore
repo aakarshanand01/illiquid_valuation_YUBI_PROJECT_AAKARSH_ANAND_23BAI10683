@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+artifacts/*
+!artifacts/.gitkeep
+data/*.csv
+!data/.gitkeep
+!data/schema.md
