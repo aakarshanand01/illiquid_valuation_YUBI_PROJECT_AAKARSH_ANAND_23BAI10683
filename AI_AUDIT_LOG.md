@@ -19,5 +19,11 @@ This log records genuine implementation defects encountered during development (
 - **Root Cause**: `_causal_store_for_date` only returned `self.feature_store_` when `as_of > self.records_[-1].trade.trade_date`; when `as_of == last_trade_date`, it rebuilt a fresh `PointInTimeFeatureStore` across all ~65,000 records on every `value()` call.
 - **Fix**: Added an LRU-bounded `_causal_store_cache` keyed by `as_of` inside `Valuer`, plus `kd_tree` reference subsampling in `OODDetector`, reducing single-bond latency to single-digit milliseconds.
 
+## 4. Phase 7: Elevated OOD Flag Rate from In-Sample Self-Neighbor Bias (`ood.py`)
+- **Symptom**: `metrics.json` showed `ood_flag_rate = 0.2447` (24.5%) on normal test trades despite `distance_quantile = 0.99`.
+- **Root Cause**: `NearestNeighbors.kneighbors(z_ref)` included each training point itself at distance `0.0` (shrinking training k-NN distance thresholds artificially below out-of-sample 5-NN distances), and `OOD_NUMERIC_COLS` included the drifting daily `market_spread_factor_bps`.
+- **Fix**: Queried `k + 1` neighbors on `z_ref` and dropped column `0` (`dists_plus[:, 1:]`), and restricted `OOD_NUMERIC_COLS` to stationary structural/dispersion features with `distance_quantile = 0.995`.
+
+
 
 

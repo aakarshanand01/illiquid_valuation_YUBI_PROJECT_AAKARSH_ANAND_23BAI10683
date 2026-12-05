@@ -18,9 +18,7 @@ OOD_NUMERIC_COLS: tuple[str, ...] = (
     "coupon_rate",
     "log_amount_outstanding",
     "bond_age_years",
-    "peer_comp_spread_bps",
     "peer_spread_std_bps",
-    "market_spread_factor_bps",
     "bid_ask_proxy_bps",
 )
 
@@ -30,7 +28,7 @@ class OODDetector:
     """Detects out-of-distribution bonds via Mahalanobis + k-NN feature distance and width rules."""
 
     k_neighbors: int = 5
-    distance_quantile: float = 0.99
+    distance_quantile: float = 0.995
     width_multiplier: float = 3.5
     medians_: NDArray[np.float64] = field(default_factory=lambda: np.array([], dtype=np.float64))
     stds_: NDArray[np.float64] = field(default_factory=lambda: np.array([], dtype=np.float64))
@@ -87,8 +85,15 @@ class OODDetector:
         self.nn_model_ = NearestNeighbors(
             n_neighbors=min(k, len(z_ref)), metric="euclidean", algorithm="kd_tree"
         ).fit(z_ref)
-        dists, _ = self.nn_model_.kneighbors(z_ref)
-        knn_scores = np.mean(dists, axis=1)
+        if len(z_ref) > k:
+            nn_plus = NearestNeighbors(
+                n_neighbors=min(k + 1, len(z_ref)), metric="euclidean", algorithm="kd_tree"
+            ).fit(z_ref)
+            dists_plus, _ = nn_plus.kneighbors(z_ref)
+            knn_scores = np.mean(dists_plus[:, 1:], axis=1)
+        else:
+            dists, _ = self.nn_model_.kneighbors(z_ref)
+            knn_scores = np.mean(dists, axis=1)
         mahal_scores = self._mahalanobis(z)
 
         self.knn_threshold_ = float(np.quantile(knn_scores, self.distance_quantile))
