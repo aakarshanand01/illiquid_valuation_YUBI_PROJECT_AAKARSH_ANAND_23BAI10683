@@ -15,3 +15,11 @@ artifacts/*
 data/*.csv
 !data/.gitkeep
 !data/schema.md
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Local configuration
+.DS_Store
+Thumbs.db

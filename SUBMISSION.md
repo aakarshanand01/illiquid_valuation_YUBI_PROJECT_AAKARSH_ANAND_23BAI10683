@@ -2,8 +2,8 @@
 
 - **Candidate Name**: AAKARSH ANAND
 - **Institution & Roll**: VIT BHOPAL UNIVERSITY | 23BAI10683
-- **GitHub URL**: [GITHUB_URL]
-- **Target Commit Hash**: [TARGET_COMMIT_HASH]
+- **GitHub URL**: https://github.com/aakarshanand01/YUBI_challenge-2_illiquid_valuationAakarshAnand_23BAI10683
+- **Target Commit Hash**: See frozen tag `v1.0-submission` (SHA submitted on portal)
 
 ## 1. Problem Definition
 Illiquid fixed-income instruments trade infrequently, leaving mark-to-market desks without executable quotes. We output a point clean price $P$, a finite-sample, distribution-free calibrated interval $[P_{\text{lo}}, P_{\text{hi}}]$ covering the executable price with probability $\ge 1-\alpha$ on time-ordered out-of-sample data, and an out-of-distribution (`LOW_CONFIDENCE`) abstain flag.
