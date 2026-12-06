@@ -2,7 +2,7 @@
 
 - **Candidate Name**: AAKARSH ANAND
 - **Institution & Roll**: VIT BHOPAL UNIVERSITY | 23BAI10683
-- **GitHub URL**: https://github.com/aakarshanand01/YUBI_challenge-2_illiquid_valuationAakarshAnand_23BAI10683
+- **GitHub URL**: https://github.com/aakarshanand01/illiquid_valuation_YUBI_PROJECT_AAKARSH_ANAND_23BAI10683
 - **Target Commit Hash**: See frozen tag `v1.0-submission` (SHA submitted on portal)
 
 ## 1. Problem Definition
