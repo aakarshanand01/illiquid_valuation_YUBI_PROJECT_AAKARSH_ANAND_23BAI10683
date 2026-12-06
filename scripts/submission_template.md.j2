@@ -1,7 +1,7 @@
 # Problem 2 - Illiquid Asset Valuation & Uncertainty Calibration
 
-- **Candidate Name**: [CANDIDATE_NAME]
-- **Institution & Roll**: [INSTITUTION_AND_ROLL]
+- **Candidate Name**: AAKARSH ANAND
+- **Institution & Roll**: VIT BHOPAL UNIVERSITY | 23BAI10683
 - **GitHub URL**: [GITHUB_URL]
 - **Target Commit Hash**: [TARGET_COMMIT_HASH]
 
