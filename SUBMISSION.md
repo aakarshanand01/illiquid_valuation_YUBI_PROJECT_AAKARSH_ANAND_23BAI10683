@@ -44,11 +44,11 @@ Env: Windows 11, Python 3.12.1, 8 logical cores, 7.73 GB RAM. Seeds `101..110` (
 | Mondrian CQR | 20.03 ± 1.90 | 1.094 | 0.887 | 83.5 | 148.4 |
 | CQR + ACI | 20.03 ± 1.90 | 1.094 | 0.900 | 130.6 | 175.7 |
 
-Mondrian CQR cuts spread MAE by **28.7%** vs carry and **19.8%** vs comps; 80/90/95% PICP `0.792/0.887/0.936`; OOD flag rate `6.08%`. Under `+150 bps` shift, Split CQR drops to `0.748` while ACI recovers to `0.900`. Benchmark: train `13.778s`, single-bond `p50=3.602ms`/`p99=5.981ms`, 10k-batch `5261.9 bonds/s`, peak RSS `293.27 MB`.
+Mondrian CQR cuts spread MAE by **28.7%** vs carry and **19.8%** vs comps; 80/90/95% PICP `0.792/0.887/0.936`; OOD flag rate `6.08%`. Under `+150 bps` shift, Split CQR drops to `0.748` while ACI recovers to `0.900`. Benchmark: train `16.123s`, single-bond `p50=3.859ms`/`p99=7.029ms`, 10k-batch `5343.6 bonds/s`, peak RSS `293.34 MB`.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 - **10x Bottlenecks & Remedies**: Comps kernel $O(N_{\text{target}}\times N_{\text{peers}})$ $\to$ BallTree/FAISS ANN + issuer pre-aggregation; daily LightGBM retrain $\to$ daily calibration + weekly model refit; feature recomputation $\to$ streaming point-in-time store; Mondrian sparsity $\to$ hierarchical shrinkage.
 - **Trade-offs**: Width vs coverage via $\alpha$/Mondrian buckets; GBM accuracy vs linear explainability; marginal vs conditional guarantees; simulator realism mitigated by configurable knobs and real-CSV loader.
 
 ## 8. AI Assistance Audit Log
-AI tools scaffolded modules and tests; real failures are logged in [AI_AUDIT_LOG.md](AI_AUDIT_LOG.md). Specifically, `_causal_store_for_date` originally checked `as_of > last_date`, omitting `as_of == last_date` and replaying 65k trades per call (`p50=3,070 ms`); adding an LRU cache cut `p50` to `3.602 ms`. Also, `OODDetector` initially queried self-neighbors at distance `0`, inflating OOD flags to `24.5%`; dropping self-distances reduced false alarms cleanly.
+AI tools scaffolded modules and tests; real failures are logged in [AI_AUDIT_LOG.md](AI_AUDIT_LOG.md). Specifically, `_causal_store_for_date` originally checked `as_of > last_date`, omitting `as_of == last_date` and replaying 65k trades per call (`p50=3,070 ms`); adding an LRU cache cut `p50` to `3.859 ms`. Also, `OODDetector` initially queried self-neighbors at distance `0`, inflating OOD flags to `24.5%`; dropping self-distances reduced false alarms cleanly.
